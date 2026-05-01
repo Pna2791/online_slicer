@@ -1,7 +1,8 @@
 # Ignore everything under files/ except presets (e.g. outputs stay local).
+__pycache__
 files/*
 !files/presets/
 !files/presets/**
-!files/inputs/
-!files/inputs/**
+# !files/inputs/
+# !files/inputs/**
 *.log

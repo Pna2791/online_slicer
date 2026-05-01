@@ -13,6 +13,8 @@ from slicer.config import BatchSliceConfig, load_settings_path_string
 from slicer.metadata import write_job_metadata
 from slicer.thumbnails import (
     export_preview_image_from_gcode,
+    export_preview_image_from_stl_matplotlib,
+    export_preview_image_from_stl_pyrender,
     export_preview_image_via_3mf,
     maybe_apply_thumbnail_fallback,
 )
@@ -270,11 +272,23 @@ def run_batch(cfg: BatchSliceConfig) -> int:
                     cfg.preview_image,
                 )
                 if not exported:
-                    export_preview_image_from_gcode(
+                    exported = export_preview_image_from_gcode(
                         gcode,
                         preview_path,
                         cfg.preview_image,
                         cfg.gcode_scan_bytes,
+                    )
+                if not exported:
+                    exported = export_preview_image_from_stl_pyrender(
+                        stl,
+                        preview_path,
+                        cfg.preview_image,
+                    )
+                if not exported:
+                    export_preview_image_from_stl_matplotlib(
+                        stl,
+                        preview_path,
+                        cfg.preview_image,
                     )
                 write_job_metadata(stl, gcode, model_output_dir / "metadata.json")
 

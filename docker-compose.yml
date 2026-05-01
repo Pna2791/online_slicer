@@ -1,0 +1,20 @@
+services:
+  slicer-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      BATCH_SLICE_ROOT: /app
+      DISPLAY: ":99"
+      ORCA_PATH: /opt/orca/extracted/AppRun
+      GDK_BACKEND: x11
+      XDG_SESSION_TYPE: x11
+      XDG_RUNTIME_DIR: /tmp/xdg-runtime
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      MPLBACKEND: Agg
+      # Prevent GLFW from preferring Wayland (no socket in typical server containers).
+      WAYLAND_DISPLAY: ""
+    volumes:
+      - ./files/inputs:/app/files/inputs
+      - ./files/outputs:/app/files/outputs
+    # Default image CMD runs batch_slice.py with config.docker.yaml (see Dockerfile).

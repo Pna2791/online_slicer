@@ -1,0 +1,10 @@
+.git
+__pycache__
+**/__pycache__
+.venv
+venv
+files/outputs
+*.pyc
+.pytest_cache
+.mypy_cache
+batch_slice.log
