@@ -1,0 +1,7 @@
+# Ignore everything under files/ except presets (e.g. outputs stay local).
+files/*
+!files/presets/
+!files/presets/**
+!files/inputs/
+!files/inputs/**
+*.log
