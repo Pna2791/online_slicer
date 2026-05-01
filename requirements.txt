@@ -1,3 +1,7 @@
+# FastAPI lifespan requires fastapi>=0.93 (see main.py).
+fastapi>=0.93.0
+uvicorn[standard]>=0.18.0
+python-multipart>=0.0.5
 PyYAML>=6.0.1
 Pillow>=10.2.0
 numpy>=1.23.0

@@ -25,4 +25,8 @@ Xvfb :99 -screen 0 1024x1024x24 +extension GLX +extension RENDER +extension RAND
 # Brief pause so clients connect to a ready display.
 sleep 0.5
 
+# Default command: FastAPI + Uvicorn (override with e.g. `python3 /app/batch_slice.py -c /app/config.docker.yaml`).
+if [[ $# -eq 0 ]]; then
+  set -- uvicorn main:app --host 0.0.0.0 --port 8000
+fi
 exec "$@"

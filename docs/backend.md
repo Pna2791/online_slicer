@@ -14,7 +14,8 @@
 The repository already provides building blocks:
 
 - **`slicer.config`** — Load and validate YAML/JSON batch configuration (`BatchSliceConfig`, `load_config_file`).
-- **`slicer.runner`** — List STL files, build Orca CLI commands, run the batch sequentially (`run_batch`, `build_slice_command`).
+- **`slicer.processor`** — Build Orca CLI commands and run one STL through slicing, previews, and `metadata.json` (`build_slice_command`, `process_one_stl`).
+- **`slicer.runner`** — Directory STL discovery, preset path preparation, and sequential batch orchestration (`run_batch`, `list_stl_files`, `prepare_load_settings_paths`).
 - **`slicer.metadata`** — Parse G-code into **`metadata.json`**-style records (estimated time, filament usage, dimensions).
 - **`slicer.thumbnails`** — Generate preview assets where configured.
 - **`slicer.logging_setup`** — Centralized logging configuration.

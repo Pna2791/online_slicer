@@ -14,7 +14,17 @@ services:
       MPLBACKEND: Agg
       # Prevent GLFW from preferring Wayland (no socket in typical server containers).
       WAYLAND_DISPLAY: ""
+    ports:
+      - "8888:8000"
+    networks:
+      - app
     volumes:
       - ./files/inputs:/app/files/inputs
       - ./files/outputs:/app/files/outputs
-    # Default image CMD runs batch_slice.py with config.docker.yaml (see Dockerfile).
+    # Host 8888 -> container Uvicorn on 8000 (see entrypoint.sh). Override: "9090:8000".
+
+
+networks:
+  app:
+    driver: bridge
+    external: true

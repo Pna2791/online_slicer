@@ -13,4 +13,5 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-exec docker compose run --rm --build slicer-service "$@"
+# exec docker compose run --rm --build slicer-service "$@"
+docker compose up -d --build

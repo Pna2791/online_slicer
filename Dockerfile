@@ -62,10 +62,12 @@ RUN set -eux; \
 ENV ORCA_PATH=/opt/orca/extracted/AppRun
 
 WORKDIR /app
+EXPOSE 8000
 COPY requirements.txt .
 RUN pip3 install --no-cache-dir -r requirements.txt
 
 COPY batch_slice.py .
+COPY main.py .
 COPY slicer/ slicer/
 COPY config.docker.yaml ./config.docker.yaml
 COPY files/presets/ files/presets/
@@ -76,4 +78,4 @@ COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["python3", "/app/batch_slice.py", "-c", "/app/config.docker.yaml"]
+CMD []
