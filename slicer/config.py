@@ -15,8 +15,30 @@ class ConfigError(ValueError):
     """Invalid or missing configuration."""
 
 
-def _expand(path: str | Path) -> Path:
-    return Path(os.path.expandvars(os.path.expanduser(str(path)))).resolve()
+def _project_root(config_file: Path) -> Path:
+    env = os.environ.get("BATCH_SLICE_ROOT", "").strip()
+    if env:
+        return Path(os.path.expandvars(os.path.expanduser(env))).resolve()
+    return config_file.resolve().parent
+
+
+def _resolve_path(path: str | Path, project_root: Path) -> Path:
+    """
+    Resolve a config path: absolute paths stay absolute; relative paths are from project root
+    (BATCH_SLICE_ROOT or the config file's directory).
+    """
+    expanded = os.path.expandvars(os.path.expanduser(str(path)))
+    p = Path(expanded)
+    if p.is_absolute():
+        return p.resolve()
+    return (project_root / p).resolve()
+
+
+def _env_path_override(name: str, project_root: Path) -> Path | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    return _resolve_path(raw, project_root)
 
 
 @dataclass
@@ -81,22 +103,32 @@ class BatchSliceConfig:
             self.output_dir.mkdir(parents=True, exist_ok=True)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> BatchSliceConfig:
+    def from_dict(cls, data: dict[str, Any], *, project_root: Path) -> BatchSliceConfig:
         try:
-            binary = _expand(data["orcaslicer_binary"])
+            binary = _resolve_path(data["orcaslicer_binary"], project_root)
         except KeyError as exc:
             raise ConfigError("Missing required key: orcaslicer_binary") from exc
 
         load_settings = data.get("load_settings")
         if load_settings is None:
             raise ConfigError("Missing required key: load_settings (string or list of paths)")
-        paths = _normalize_load_settings(load_settings)
+        paths = _normalize_load_settings(load_settings, project_root)
 
         try:
-            input_dir = _expand(data["input_dir"])
-            output_dir = _expand(data["output_dir"])
+            input_dir = _resolve_path(data["input_dir"], project_root)
+            output_dir = _resolve_path(data["output_dir"], project_root)
         except KeyError as exc:
             raise ConfigError("Missing required keys: input_dir and/or output_dir") from exc
+
+        orca_env = _env_path_override("ORCA_PATH", project_root)
+        if orca_env is not None:
+            binary = orca_env
+        input_env = _env_path_override("INPUT_DIR", project_root)
+        if input_env is not None:
+            input_dir = input_env
+        output_env = _env_path_override("OUTPUT_DIR", project_root)
+        if output_env is not None:
+            output_dir = output_env
 
         thumb_raw = data.get("thumbnail_fallback") or {}
         thumb = ThumbnailFallbackConfig(
@@ -127,7 +159,7 @@ class BatchSliceConfig:
             xvfb_prefix_seq = tuple(str(x) for x in xvfb_list)
 
         log_file = data.get("log_file")
-        log_path = _expand(log_file) if log_file else None
+        log_path = _resolve_path(log_file, project_root) if log_file else None
 
         return cls(
             orcaslicer_binary=binary,
@@ -146,14 +178,17 @@ class BatchSliceConfig:
         )
 
 
-def _normalize_load_settings(value: str | Sequence[str]) -> tuple[Path, ...]:
+def _normalize_load_settings(
+    value: str | Sequence[str],
+    project_root: Path,
+) -> tuple[Path, ...]:
     if isinstance(value, str):
         parts = [p.strip() for p in value.replace(";", "\n").splitlines() if p.strip()]
     else:
         parts = [str(p).strip() for p in value if str(p).strip()]
     if not parts:
         raise ConfigError("load_settings must contain at least one path")
-    return tuple(_expand(p) for p in parts)
+    return tuple(_resolve_path(p, project_root) for p in parts)
 
 
 def load_settings_path_string(paths: Sequence[Path]) -> str:
@@ -175,4 +210,5 @@ def load_config_file(path: Path) -> BatchSliceConfig:
         raise ConfigError(f"Unsupported config format: {suffix} (use .yaml, .yml, or .json)")
     if not isinstance(data, dict):
         raise ConfigError("Configuration root must be a mapping/object")
-    return BatchSliceConfig.from_dict(data)
+    root = _project_root(path)
+    return BatchSliceConfig.from_dict(data, project_root=root)

@@ -1,13 +1,14 @@
-# Copy to config.yaml and adjust paths.
+# Copy from config.example.yaml and adjust. Paths are relative to the project root:
+# - Default project root is the directory containing this config file.
+# - Override root with env BATCH_SLICE_ROOT (e.g. Docker: /app).
+#
+# Runtime overrides (optional):
+# - ORCA_PATH: OrcaSlicer binary (absolute or relative to project root)
+# - INPUT_DIR, OUTPUT_DIR: override input_dir / output_dir
 
-# macOS (Apple Silicon) example:
-orcaslicer_binary: /Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer
+# Placeholder; use a real path for your machine. In Docker, ORCA_PATH is set in the image.
+orcaslicer_binary: OrcaSlicer
 
-# Linux (AppImage or distro package) example:
-# orcaslicer_binary: /usr/local/bin/OrcaSlicer.AppImage
-
-# One JSON export or multiple presets (semicolon-joined for OrcaSlicer internally).
-# Example list — export each preset from the GUI and list them here:
 load_settings:
   - files/presets/Elegoo Neptune 4 Pro (0.4 nozzle).json
   - files/presets/0.20mm Standard @Elegoo Neptune4Pro (0.4 nozzle).json
@@ -15,13 +16,8 @@ load_settings:
 input_dir: files/inputs
 output_dir: files/outputs
 
-# Plate index: 0 slices all plates (OrcaSlicer CLI convention).
 slice: 0
 
-# Throttling / headless thumbnails:
-# - auto: use xvfb-run on Linux when available; plain binary on macOS
-# - always / true: wrap with xvfb_prefix when xvfb-run exists
-# - never / false: never wrap
 use_xvfb: auto
 xvfb_prefix:
   - xvfb-run
@@ -30,13 +26,11 @@ xvfb_prefix:
 log_level: INFO
 log_file: ./batch_slice.log
 
-# Optional: if CLI/headless output has no thumbnails, run external tool and/or inject PNG via Pillow.
 thumbnail_fallback:
   enabled: false
   width: 48
   height: 48
   use_pillow_inject: true
-  # external_command: 'python3 /opt/tools/thumby.py "{gcode}"'
 
 preview_image:
   enabled: true
@@ -49,5 +43,4 @@ output_management:
   use_subfolders: true
   clear_existing: true
 
-# How many leading bytes of each .gcode to scan for thumbnail markers (performance vs certainty).
 gcode_scan_bytes: 1048576

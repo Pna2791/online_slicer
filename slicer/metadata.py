@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 _RE_FILAMENT_MM = re.compile(r"^;\s*filament used \[mm\]\s*=\s*([0-9.]+)\s*$", re.IGNORECASE)
+_RE_FILAMENT_CM3 = re.compile(r"^;\s*filament used \[cm3\]\s*=\s*([0-9.]+)\s*$", re.IGNORECASE)
 _RE_FILAMENT_G = re.compile(r"^;\s*total filament used \[g\]\s*=\s*([0-9.]+)\s*$", re.IGNORECASE)
 _RE_FILAMENT_DENSITY = re.compile(r"^;\s*filament_density\s*[:=]\s*([0-9.]+)\s*$", re.IGNORECASE)
 _RE_FILAMENT_DIAMETER = re.compile(r"^;\s*filament_diameter\s*[:=]\s*([0-9.]+)\s*$", re.IGNORECASE)
@@ -18,6 +19,10 @@ _RE_EST_TIME = re.compile(
 )
 _RE_MOVE = re.compile(r"^[GMT]\d+\s", re.IGNORECASE)
 _RE_VAL = re.compile(r"([XYZE])([-+]?\d*\.?\d+)")
+
+# When the slicer profile has filament_density unset (0), weight in comments is 0 g but
+# volume (mm / cm³) is still valid. Assume PLA-like density; override by setting density in the profile.
+_DEFAULT_FILAMENT_DENSITY_G_CM3 = 1.24
 
 
 @dataclass
@@ -105,9 +110,29 @@ def _extract_model_dimensions(gcode_path: Path) -> ModelDimensions:
     )
 
 
+def _resolve_filament_used_g(
+    summary_filament_g: float | None,
+    filament_mm: float | None,
+    filament_cm3: float | None,
+    filament_diameter: float | None,
+    filament_density: float | None,
+) -> float | None:
+    """Prefer the slicer summary line; otherwise derive from cm³ or length × cross-section."""
+    if summary_filament_g is not None and summary_filament_g > 0:
+        return round(summary_filament_g, 2)
+
+    density_eff = filament_density if filament_density else _DEFAULT_FILAMENT_DENSITY_G_CM3
+
+    if filament_cm3 is not None and filament_cm3 > 0:
+        return round(filament_cm3 * density_eff, 2)
+
+    return _calc_filament_grams(filament_mm, filament_diameter, density_eff)
+
+
 def build_job_metadata(stl_path: Path, gcode_path: Path) -> JobMetadata:
     filament_mm: float | None = None
-    filament_g: float | None = None
+    filament_cm3: float | None = None
+    summary_filament_g: float | None = None
     filament_density: float | None = None
     filament_diameter: float | None = None
     estimated_print_time: str | None = None
@@ -119,10 +144,13 @@ def build_job_metadata(stl_path: Path, gcode_path: Path) -> JobMetadata:
             if m:
                 filament_mm = float(m.group(1))
                 continue
+            m = _RE_FILAMENT_CM3.match(line)
+            if m:
+                filament_cm3 = float(m.group(1))
+                continue
             m = _RE_FILAMENT_G.match(line)
             if m:
-                parsed = float(m.group(1))
-                filament_g = parsed if parsed > 0 else None
+                summary_filament_g = float(m.group(1))
                 continue
             m = _RE_FILAMENT_DENSITY.match(line)
             if m:
@@ -137,8 +165,13 @@ def build_job_metadata(stl_path: Path, gcode_path: Path) -> JobMetadata:
             if m:
                 estimated_print_time = m.group(1)
 
-    if filament_g is None:
-        filament_g = _calc_filament_grams(filament_mm, filament_diameter, filament_density)
+    filament_g = _resolve_filament_used_g(
+        summary_filament_g,
+        filament_mm,
+        filament_cm3,
+        filament_diameter,
+        filament_density,
+    )
 
     # Normalize printable time format if parsing succeeds.
     secs = _parse_estimated_time_seconds(estimated_print_time or "")

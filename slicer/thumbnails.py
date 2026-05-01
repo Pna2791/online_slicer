@@ -218,6 +218,354 @@ def export_preview_image_from_gcode(
     return True
 
 
+def export_preview_image_from_stl_pyrender(
+    stl_path: Path,
+    output_image_path: Path,
+    cfg: PreviewImageConfig,
+    *,
+    max_faces: int = 100_000,
+) -> bool:
+    """
+    Shaded mesh preview (PBR-style) using pyrender + Pyglet on DISPLAY (Xvfb in Docker).
+    Matches CAD-style viewport renders: black background, directional lights, smooth normals.
+    Falls back to matplotlib if pyrender is unavailable or rendering fails.
+    """
+    if not cfg.enabled:
+        return False
+
+    try:
+        import numpy as np
+        import pyrender
+        import trimesh
+        from pyrender.material import MetallicRoughnessMaterial
+    except ImportError:
+        log.debug("pyrender/trimesh not installed; skipping shaded STL preview")
+        return False
+
+    try:
+        loaded = trimesh.load(str(stl_path), force="mesh")
+        if isinstance(loaded, trimesh.Scene):
+            if not loaded.geometry:
+                return False
+            tm = trimesh.util.concatenate(tuple(loaded.geometry.values()))
+        else:
+            tm = loaded
+
+        if not isinstance(tm, trimesh.Trimesh) or len(tm.faces) == 0:
+            return False
+
+        tm = tm.copy()
+        tm.remove_unreferenced_vertices()
+        if hasattr(tm, "fix_normals"):
+            try:
+                tm.fix_normals()
+            except Exception:
+                pass
+
+        if len(tm.faces) > max_faces:
+            step = max(1, len(tm.faces) // max_faces)
+            keep = tm.faces[::step][:max_faces]
+            tm = trimesh.Trimesh(vertices=tm.vertices, faces=keep, process=True)
+
+        center = tm.centroid
+        tm.apply_translation(-center)
+
+        extent = float(np.max(tm.extents))
+        if extent < 1e-9:
+            extent = 1.0
+
+        # Terracotta / CAD-style matte plastic (similar to Orca viewport).
+        mat = MetallicRoughnessMaterial(
+            baseColorFactor=[0.88, 0.36, 0.24, 1.0],
+            metallicFactor=0.02,
+            roughnessFactor=0.62,
+        )
+        pr_mesh = pyrender.Mesh.from_trimesh(tm, material=mat, smooth=True)
+
+        scene = pyrender.Scene(
+            ambient_light=np.array([0.12, 0.11, 0.10], dtype=np.float32),
+            bg_color=np.array([0, 0, 0, 255], dtype=np.uint8),
+        )
+        scene.add(pr_mesh)
+
+        # Key + fill directional lights (infinite).
+        def _dir_pose(light_dir_world: np.ndarray) -> np.ndarray:
+            """Node pose: local -Z is direction light travels (toward the scene)."""
+            d = np.asarray(light_dir_world, dtype=np.float64)
+            d = d / (np.linalg.norm(d) + 1e-12)
+            up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            if abs(np.dot(d, up)) > 0.92:
+                up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            zc = -d
+            xc = np.cross(up, zc)
+            xc = xc / (np.linalg.norm(xc) + 1e-12)
+            yc = np.cross(zc, xc)
+            pose = np.eye(4, dtype=np.float64)
+            pose[:3, 0] = xc
+            pose[:3, 1] = yc
+            pose[:3, 2] = zc
+            return pose
+
+        key_dir = np.array([0.45, 0.40, 0.80], dtype=np.float64)
+        fill_dir = np.array([-0.55, -0.25, 0.80], dtype=np.float64)
+        scene.add(
+            pyrender.DirectionalLight(color=np.ones(3, dtype=np.float32), intensity=5.5),
+            pose=_dir_pose(key_dir),
+        )
+        scene.add(
+            pyrender.DirectionalLight(color=np.ones(3, dtype=np.float32) * 0.92, intensity=2.2),
+            pose=_dir_pose(fill_dir),
+        )
+
+        fovy = np.pi / 4.0
+        aspect = cfg.width / float(max(1, cfg.height))
+        dist = (extent / 2.0) / max(1e-6, np.tan(fovy / 2.0)) * 1.22
+
+        iso = np.array([1.0, 0.85, 0.65], dtype=np.float64)
+        iso = iso / (np.linalg.norm(iso) + 1e-12)
+        eye = iso * dist
+        target = np.zeros(3, dtype=np.float64)
+        up_w = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        if abs(np.dot((target - eye) / (np.linalg.norm(target - eye) + 1e-12), up_w)) > 0.95:
+            up_w = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+
+        forward = target - eye
+        forward = forward / (np.linalg.norm(forward) + 1e-12)
+        zc = -forward
+        xc = np.cross(up_w, zc)
+        xc = xc / (np.linalg.norm(xc) + 1e-12)
+        yc = np.cross(zc, xc)
+        cam_pose = np.eye(4, dtype=np.float64)
+        cam_pose[:3, 0] = xc
+        cam_pose[:3, 1] = yc
+        cam_pose[:3, 2] = zc
+        cam_pose[:3, 3] = eye
+
+        cam = pyrender.PerspectiveCamera(yfov=fovy, aspectRatio=aspect, znear=extent * 0.001, zfar=extent * 50.0)
+        scene.add(cam, pose=cam_pose)
+
+        r = pyrender.OffscreenRenderer(viewport_width=int(cfg.width), viewport_height=int(cfg.height))
+        try:
+            color_rgba, _depth = r.render(scene)
+        finally:
+            r.delete()
+
+        from PIL import Image  # type: ignore[import-untyped]
+
+        img = Image.fromarray(color_rgba).convert("RGB")
+        if img.size != (cfg.width, cfg.height):
+            img = img.resize((cfg.width, cfg.height), Image.Resampling.LANCZOS)
+
+        output_image_path.parent.mkdir(parents=True, exist_ok=True)
+        fmt = cfg.format.lower()
+        if fmt == "png":
+            img.save(output_image_path, format="PNG")
+        else:
+            img.save(
+                output_image_path,
+                format="JPEG",
+                quality=int(cfg.jpeg_quality),
+                optimize=True,
+            )
+
+        log.info("Saved mesh preview (shaded STL / pyrender): %s", output_image_path.name)
+        return True
+    except Exception as exc:
+        log.warning("Shaded STL preview (pyrender) failed for %s: %s", stl_path.name, exc)
+        return False
+
+
+def export_preview_image_from_stl_matplotlib(
+    stl_path: Path,
+    output_image_path: Path,
+    cfg: PreviewImageConfig,
+    *,
+    max_triangles: int = 12_000,
+) -> bool:
+    """
+    Headless-safe preview when Orca cannot render plate thumbnails (GLFW/Wayland in Docker)
+    and G-code has no embedded thumbnails. Renders an orthographic view of the mesh.
+    """
+    if not cfg.enabled:
+        return False
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        from matplotlib import pyplot as plt
+        from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+        import numpy as np
+        from stl import mesh as stl_mesh
+    except ImportError:
+        log.debug("matplotlib/numpy-stl not installed; skipping STL mesh preview fallback")
+        return False
+
+    try:
+        mesh_data = stl_mesh.Mesh.from_file(str(stl_path))
+    except Exception as exc:
+        log.warning("Could not read STL for mesh preview %s: %s", stl_path.name, exc)
+        return False
+
+    vectors = mesh_data.vectors
+    n = len(vectors)
+    if n > max_triangles:
+        step = max(1, n // max_triangles)
+        vectors = vectors[::step][:max_triangles]
+        log.debug("Subsampled STL for preview: %s triangles (was %s)", len(vectors), n)
+
+    dpi = 100
+    fig = plt.figure(figsize=(cfg.width / dpi, cfg.height / dpi), dpi=dpi)
+    ax = fig.add_subplot(111, projection="3d")
+    coll = Poly3DCollection(
+        vectors,
+        alpha=1.0,
+        linewidths=0.08,
+        edgecolor=(0.25, 0.25, 0.28),
+        facecolor=(0.65, 0.67, 0.72),
+    )
+    ax.add_collection3d(coll)
+
+    flat = vectors.reshape(-1, 3)
+    mins = flat.min(axis=0)
+    maxs = flat.max(axis=0)
+    center = (mins + maxs) / 2.0
+    max_range = float((maxs - mins).max()) / 2.0
+    if max_range < 1e-9:
+        max_range = 1.0
+
+    ax.set_xlim(center[0] - max_range, center[0] + max_range)
+    ax.set_ylim(center[1] - max_range, center[1] + max_range)
+    ax.set_zlim(center[2] - max_range, center[2] + max_range)
+    try:
+        ax.set_proj_type("ortho")
+        ax.set_box_aspect((1, 1, 1))
+    except Exception:
+        pass
+    ax.view_init(elev=22, azim=46)
+    ax.set_axis_off()
+
+    output_image_path.parent.mkdir(parents=True, exist_ok=True)
+    plt.subplots_adjust(left=0, right=1, bottom=0, top=1)
+    plt.savefig(output_image_path, dpi=dpi, pad_inches=0.02, facecolor="0.94")
+    plt.close(fig)
+
+    try:
+        from PIL import Image  # type: ignore[import-untyped]
+
+        img = Image.open(output_image_path).convert("RGB")
+        if img.size != (cfg.width, cfg.height):
+            img = img.resize((cfg.width, cfg.height), Image.Resampling.LANCZOS)
+        fmt = cfg.format.lower()
+        if fmt == "png":
+            img.save(output_image_path, format="PNG")
+        else:
+            img.save(
+                output_image_path,
+                format="JPEG",
+                quality=int(cfg.jpeg_quality),
+                optimize=True,
+            )
+    except Exception as exc:
+        log.warning("Could not normalize preview size for %s: %s", stl_path.name, exc)
+        return False
+
+    log.info("Saved mesh preview (matplotlib fallback): %s", output_image_path.name)
+    return True
+
+
+_PREFERRED_3MF_PREVIEW_PATHS: tuple[str, ...] = (
+    "Metadata/plate_1.png",
+    "Metadata/top_1.png",
+    "Metadata/plate_no_light_1.png",
+    # Some Orca / Bambu Studio builds use different names or casing:
+    "metadata/plate_1.png",
+    "Metadata/slicer_thumbnail.png",
+    "Metadata/thumbnail.png",
+)
+
+
+def _read_preview_png_from_3mf(zf: zipfile.ZipFile) -> tuple[str, bytes] | None:
+    """
+    Find a plate/preview PNG inside a 3MF (ZIP). Tries known paths first, then any
+    reasonably-sized PNG under a Metadata/ path (Orca versions differ).
+    """
+    names = zf.namelist()
+    name_set = set(names)
+
+    for path in _PREFERRED_3MF_PREVIEW_PATHS:
+        if path in name_set:
+            return path, zf.read(path)
+
+    # Case-insensitive match for preferred basenames.
+    lower_map = {n.replace("\\", "/").lower(): n for n in names}
+    for path in _PREFERRED_3MF_PREVIEW_PATHS:
+        key = path.replace("\\", "/").lower()
+        if key in lower_map:
+            n = lower_map[key]
+            return n, zf.read(n)
+
+    # Fallback: PNGs under Metadata/ — pick best-scored then largest.
+    candidates: list[tuple[int, int, str, bytes]] = []
+    for name in names:
+        norm = name.replace("\\", "/")
+        if not norm.lower().endswith(".png"):
+            continue
+        parts = norm.split("/")
+        if len(parts) < 2:
+            continue
+        if parts[0].lower() != "metadata":
+            continue
+        try:
+            data = zf.read(name)
+        except OSError:
+            continue
+        if len(data) < 256:
+            continue
+        stem = Path(norm).stem.lower()
+        score = 0
+        if "plate" in stem:
+            score += 20
+        if "top" in stem:
+            score += 15
+        if "no_light" in stem or "nolight" in stem:
+            score += 10
+        if "thumb" in stem or "preview" in stem:
+            score += 12
+        if stem in {"plate_1", "top_1"}:
+            score += 25
+        candidates.append((score, len(data), name, data))
+
+    if not candidates:
+        # Some exports put previews outside Metadata/ — scan all PNG members.
+        for name in names:
+            if not name.lower().endswith(".png"):
+                continue
+            try:
+                data = zf.read(name)
+            except OSError:
+                continue
+            if len(data) < 500:
+                continue
+            norm = name.replace("\\", "/").lower()
+            score = 0
+            if "plate" in norm:
+                score += 15
+            if "top" in norm:
+                score += 10
+            if "thumb" in norm or "preview" in norm:
+                score += 12
+            if "metadata" in norm:
+                score += 5
+            candidates.append((score, len(data), name, data))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    best = candidates[0]
+    log.debug("Using 3MF preview member %s (%d bytes, score=%s)", best[2], best[1], best[0])
+    return best[2], best[3]
+
+
 def export_preview_image_via_3mf(
     orcaslicer_binary: Path,
     load_settings_arg: str,
@@ -268,18 +616,13 @@ def export_preview_image_via_3mf(
             pass
         return False
 
-    candidate_names = (
-        "Metadata/plate_1.png",
-        "Metadata/top_1.png",
-        "Metadata/plate_no_light_1.png",
-    )
     raw_image: bytes | None = None
+    picked_name: str | None = None
     try:
         with zipfile.ZipFile(tmp_3mf) as zf:
-            for name in candidate_names:
-                if name in zf.namelist():
-                    raw_image = zf.read(name)
-                    break
+            found = _read_preview_png_from_3mf(zf)
+            if found:
+                picked_name, raw_image = found
     except Exception as exc:
         log.warning("Could not read temporary 3MF for %s: %s", stl_path.name, exc)
     finally:
@@ -291,6 +634,8 @@ def export_preview_image_via_3mf(
     if not raw_image:
         log.warning("No preview image found inside 3MF for %s", stl_path.name)
         return False
+    if picked_name:
+        log.debug("Preview PNG from 3MF member: %s", picked_name)
 
     try:
         img = Image.open(io.BytesIO(raw_image))

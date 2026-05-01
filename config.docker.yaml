@@ -1,0 +1,42 @@
+# Docker / CI: paths are relative to BATCH_SLICE_ROOT (/app). Xvfb :99 is started in entrypoint.sh;
+# do not wrap again with xvfb-run (DISPLAY is already set).
+#
+# Override at runtime: ORCA_PATH, INPUT_DIR, OUTPUT_DIR, BATCH_SLICE_ROOT
+
+orcaslicer_binary: OrcaSlicer
+
+load_settings:
+  - files/presets/Elegoo Neptune 4 Pro (0.4 nozzle).json
+  - files/presets/0.20mm Standard @Elegoo Neptune4Pro (0.4 nozzle).json
+
+input_dir: files/inputs
+output_dir: files/outputs
+
+slice: 0
+
+use_xvfb: never
+xvfb_prefix:
+  - xvfb-run
+  - "-a"
+
+log_level: INFO
+log_file: ./batch_slice.log
+
+thumbnail_fallback:
+  enabled: false
+  width: 48
+  height: 48
+  use_pillow_inject: true
+
+preview_image:
+  enabled: true
+  format: png
+  width: 1024
+  height: 1024
+  jpeg_quality: 95
+
+output_management:
+  use_subfolders: true
+  clear_existing: true
+
+gcode_scan_bytes: 1048576
