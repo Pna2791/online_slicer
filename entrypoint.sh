@@ -11,14 +11,16 @@ chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 
 export DISPLAY="${DISPLAY:-:99}"
 
-# Orca/GLFW: force X11 + Mesa llvmpipe; avoid Wayland (no compositor in container).
+# Orca / Qt / GTK: force X11 on Xvfb (avoid Wayland-only paths in headless containers).
 export GDK_BACKEND="${GDK_BACKEND:-x11}"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
 export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-x11}"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/xdg-runtime}"
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
 unset WAYLAND_DISPLAY 2>/dev/null || true
 export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
+export GALLIUM_DRIVER="${GALLIUM_DRIVER:-llvmpipe}"
 
 # GLX + RENDER so Orca can initialize OpenGL for plate thumbnails inside 3MF.
 Xvfb :99 -screen 0 1024x1024x24 +extension GLX +extension RENDER +extension RANDR -nolisten tcp -ac &

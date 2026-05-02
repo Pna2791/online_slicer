@@ -11,6 +11,8 @@ services:
       XDG_SESSION_TYPE: x11
       XDG_RUNTIME_DIR: /tmp/xdg-runtime
       LIBGL_ALWAYS_SOFTWARE: "1"
+      GALLIUM_DRIVER: llvmpipe
+      QT_QPA_PLATFORM: xcb
       MPLBACKEND: Agg
       # Prevent GLFW from preferring Wayland (no socket in typical server containers).
       WAYLAND_DISPLAY: ""

@@ -1,5 +1,6 @@
 # Ignore everything under files/ except presets (e.g. outputs stay local).
 __pycache__
+*.pyc
 files/*
 !files/presets/
 !files/presets/**

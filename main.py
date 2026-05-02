@@ -11,12 +11,13 @@ import logging
 import os
 import uuid
 import zipfile
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from slicer.config import (
@@ -30,6 +31,59 @@ from slicer.processor import process_one_stl
 from slicer.runner import prepare_load_settings_paths
 
 log = logging.getLogger(__name__)
+
+_PREVIEW_RETRY_AFTER_SEC = "2"
+_PREVIEW_CACHE_MAX = 32
+_preview_bytes_cache: OrderedDict[str, tuple[int, bytes, str, str]] = OrderedDict()
+"""job_id -> (mtime_ns, body, media_type, filename) for recent preview GETs."""
+
+
+def _preview_processing_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=202,
+        content={"status": "processing", "message": "Image is still rendering"},
+        headers={"Retry-After": _PREVIEW_RETRY_AFTER_SEC},
+    )
+
+
+def _media_type_for_preview_image(img: Path) -> str:
+    if img.suffix.lower() in {".jpg", ".jpeg"}:
+        return "image/jpeg"
+    return "image/png"
+
+
+def _preview_from_cache(jid: str, img: Path) -> Response | None:
+    try:
+        st = img.stat()
+    except OSError:
+        return None
+    ent = _preview_bytes_cache.get(jid)
+    if not ent or ent[0] != st.st_mtime_ns:
+        return None
+    _preview_bytes_cache.move_to_end(jid)
+    _mtime_ns, body, media, filename = ent
+    return Response(
+        content=body,
+        media_type=media,
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
+
+
+def _store_preview_in_cache(jid: str, img: Path, body: bytes, media: str) -> Response:
+    try:
+        mtime_ns = img.stat().st_mtime_ns
+    except OSError:
+        mtime_ns = 0
+    filename = img.name
+    _preview_bytes_cache[jid] = (mtime_ns, body, media, filename)
+    _preview_bytes_cache.move_to_end(jid)
+    while len(_preview_bytes_cache) > _PREVIEW_CACHE_MAX:
+        _preview_bytes_cache.popitem(last=False)
+    return Response(
+        content=body,
+        media_type=media,
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
 
 
 def batch_slice_root() -> Path:
@@ -165,6 +219,16 @@ class SliceEnqueueResponse(BaseModel):
     )
 
 
+class HealthResponse(BaseModel):
+    status: str = Field(default="ok", description="Process is accepting HTTP requests.")
+
+
+@app.get("/health", response_model=HealthResponse, tags=["ops"])
+@app.get("/v1/health", response_model=HealthResponse, tags=["v1"])
+async def health() -> HealthResponse:
+    return HealthResponse()
+
+
 class JobStatusResponse(BaseModel):
     job_id: str
     status: str = Field(..., description='One of: "processing", "completed", "failed".')
@@ -179,6 +243,12 @@ class JobStatusResponse(BaseModel):
 
 
 @app.post("/v1/slice", response_model=SliceEnqueueResponse, tags=["v1"])
+@app.post(
+    "/api/slicer",
+    response_model=SliceEnqueueResponse,
+    tags=["v1"],
+    summary="Enqueue slice job (UI path; same as POST /v1/slice)",
+)
 async def enqueue_slice(
     background_tasks: BackgroundTasks,
     file: UploadFile,
@@ -214,6 +284,12 @@ async def enqueue_slice(
 
 
 @app.get("/v1/status/{job_id}", response_model=JobStatusResponse, tags=["v1"])
+@app.get(
+    "/api/slicer/status/{job_id}",
+    response_model=JobStatusResponse,
+    tags=["v1"],
+    summary="Job status (UI path; same as GET /v1/status/{job_id})",
+)
 async def job_status(job_id: str) -> JobStatusResponse:
     jid = parse_job_id(job_id)
     root = batch_slice_root()
@@ -243,6 +319,19 @@ async def job_status(job_id: str) -> JobStatusResponse:
     return JobStatusResponse(job_id=jid, status="processing", metadata=None, error=None)
 
 
+_PREVIEW_ROUTE_OPENAPI = {
+    200: {"description": "Preview image bytes (PNG or JPEG)."},
+    202: {
+        "description": "Job exists but the preview file is not ready yet.",
+        "content": {
+            "application/json": {
+                "example": {"status": "processing", "message": "Image is still rendering"}
+            }
+        },
+    },
+}
+
+
 def _find_preview_image(out_dir: Path) -> Path | None:
     patterns = ("*.png", "*.jpg", "*.jpeg", "*.PNG", "*.JPG", "*.JPEG")
     found: list[Path] = []
@@ -253,22 +342,61 @@ def _find_preview_image(out_dir: Path) -> Path | None:
     return sorted(found)[0]
 
 
-@app.get("/v1/preview/{job_id}", tags=["v1"])
-async def job_preview(job_id: str) -> FileResponse:
+@app.get(
+    "/v1/preview/{job_id}",
+    tags=["v1"],
+    response_model=None,
+    responses=_PREVIEW_ROUTE_OPENAPI,
+)
+@app.get(
+    "/api/slicer/preview/{job_id}",
+    tags=["v1"],
+    response_model=None,
+    responses=_PREVIEW_ROUTE_OPENAPI,
+    summary="Preview image (UI path; same as GET /v1/preview/{job_id})",
+)
+async def job_preview(job_id: str, request: Request) -> FileResponse | JSONResponse | Response:
     jid = parse_job_id(job_id)
     root = batch_slice_root()
     out_dir = job_output_dir(root, jid)
+    in_dir = job_input_dir(root, jid)
+
+    if not in_dir.is_dir() and not out_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Unknown job_id.")
+
+    failed_path = out_dir / "failed.json"
+    if failed_path.is_file():
+        raise HTTPException(status_code=404, detail="Preview not available (job failed).")
+
     meta_path = out_dir / "metadata.json"
     if not meta_path.is_file():
-        raise HTTPException(status_code=404, detail="Preview not available (job not completed).")
+        return _preview_processing_response()
+
     img = _find_preview_image(out_dir)
     if not img or not img.is_file():
-        raise HTTPException(status_code=404, detail="No preview image found for this job.")
-    media = "image/jpeg" if img.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
-    return FileResponse(img, media_type=media, filename=img.name)
+        return _preview_processing_response()
+
+    media = _media_type_for_preview_image(img)
+    if request.method == "HEAD":
+        return FileResponse(img, media_type=media, filename=img.name)
+
+    cached = _preview_from_cache(jid, img)
+    if cached is not None:
+        return cached
+
+    try:
+        body = img.read_bytes()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Could not read preview image.") from exc
+    return _store_preview_in_cache(jid, img, body, media)
 
 
 @app.get("/v1/download/{job_id}", tags=["v1"])
+@app.get(
+    "/api/slicer/download/{job_id}",
+    tags=["v1"],
+    summary="Download job ZIP (UI path; same as GET /v1/download/{job_id})",
+)
 async def job_download(job_id: str) -> StreamingResponse:
     jid = parse_job_id(job_id)
     root = batch_slice_root()

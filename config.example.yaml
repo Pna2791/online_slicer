@@ -62,4 +62,15 @@ output_management:
   use_subfolders: true
   clear_existing: true
 
+# Headless / Docker: pass Mesa llvmpipe + X11 env into Orca; merge ``thumbnails`` into machine JSON.
+force_software_gl: true
+# Orca 2.2.x: keep thumbnails within validated sizes; API preview size is preview_image (upscaled with Lanczos).
+gcode_thumbnails: "32x32/PNG, 300x300/PNG"
+# 0 = auto (max(gcode_scan_bytes, 16 MiB)); raise if thumbnails sit beyond the default head read.
+gcode_preview_scan_bytes: 0
+
+# Optional extra Orca CLI tokens inserted before the STL path. The bundled Orca 2.2 ``--help``
+# does not list ``--export-gcode`` or ``--gcode-comments``; only add flags your binary accepts.
+slice_extra_cli_args: []
+
 gcode_scan_bytes: 1048576

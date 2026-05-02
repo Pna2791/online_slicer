@@ -12,6 +12,9 @@ def setup_logging(level: str, log_file: Path | None) -> None:
     root.handlers.clear()
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
 
+    # PyOpenGL emits INFO when optional PyOpenGL_accelerate is missing; harmless for pyrender.
+    logging.getLogger("OpenGL.acceleratesupport").setLevel(logging.WARNING)
+
     fmt = logging.Formatter(
         "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",

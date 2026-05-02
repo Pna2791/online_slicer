@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
 from slicer.config import BatchSliceConfig, load_settings_path_string
 from slicer.metadata import write_job_metadata
 from slicer.thumbnails import (
+    effective_preview_scan_bytes,
     export_preview_image_from_gcode,
     export_preview_image_from_stl_matplotlib,
     export_preview_image_from_stl_pyrender,
     export_preview_image_via_3mf,
+    gcode_has_thumbnail,
+    inject_prusa_thumbnails_from_preview_pil,
     maybe_apply_thumbnail_fallback,
 )
 
@@ -51,6 +56,7 @@ def build_slice_command(cfg: BatchSliceConfig, stl_path: Path) -> list[str]:
         load_settings_path_string(cfg.load_settings_paths),
         "--outputdir",
         str(cfg.output_dir),
+        *cfg.slice_extra_cli_args,
         str(stl_path),
     ]
     if _should_wrap_xvfb(cfg):
@@ -99,6 +105,15 @@ def run_single_slice(cfg: BatchSliceConfig, stl_path: Path) -> subprocess.Comple
     cmd = build_slice_command(cfg, stl_path)
     log.info("Slicing: %s", stl_path.name)
     log.debug("Command: %s", " ".join(cmd))
+    env = os.environ.copy()
+    # Mesa llvmpipe before Orca starts: Orca may skip GL thumbnail generation if HW GL init fails.
+    if sys.platform.startswith("linux"):
+        env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        env["GALLIUM_DRIVER"] = "llvmpipe"
+    if cfg.force_software_gl:
+        env.setdefault("QT_QPA_PLATFORM", "xcb")
+        env.setdefault("GDK_BACKEND", "x11")
+        env.setdefault("XDG_SESSION_TYPE", "x11")
     return subprocess.run(
         cmd,
         check=False,
@@ -106,6 +121,7 @@ def run_single_slice(cfg: BatchSliceConfig, stl_path: Path) -> subprocess.Comple
         text=True,
         timeout=None,
         cwd=str(cfg.output_dir),
+        env=env,
     )
 
 
@@ -123,8 +139,11 @@ def _prepare_model_output_dir(cfg: BatchSliceConfig, stl_path: Path) -> Path:
 
 def process_one_stl(cfg: BatchSliceConfig, stl_path: Path) -> SliceOutcome:
     """
-    Run OrcaSlicer for one STL, resolve G-code, previews (3MF → G-code thumb → pyrender → matplotlib),
-    and write metadata.json into the model output directory.
+    Run OrcaSlicer for one STL, resolve G-code, then **native-first** previews:
+    Prusa-style blocks in G-code (Orca GL) → 3MF plate thumbnail → pyrender → matplotlib.
+
+    Pillow thumbnail fallback runs only after attempting native extraction so placeholders
+    are not mistaken for Orca-embedded art.
 
     Does not catch unexpected exceptions; callers may wrap in try/except for job-level handling.
     """
@@ -166,41 +185,79 @@ def process_one_stl(cfg: BatchSliceConfig, stl_path: Path) -> SliceOutcome:
             gcode = target
 
     if gcode.is_file():
-        maybe_apply_thumbnail_fallback(
-            gcode,
-            cfg.thumbnail_fallback,
-            cfg.gcode_scan_bytes,
-        )
+        # Persist metadata before slow preview steps so concurrent GET /v1/status
+        # can return pricing fields while thumbnails are still generated.
+        write_job_metadata(stl_path, gcode, model_output_dir / "metadata.json")
+
         ext = ".png" if cfg.preview_image.format.lower() == "png" else ".jpg"
         preview_path = model_output_dir / f"{stl_path.stem}{ext}"
-        exported = export_preview_image_via_3mf(
-            cfg.orcaslicer_binary,
-            load_settings_path_string(cfg.load_settings_paths),
-            model_output_dir,
-            stl_path,
-            preview_path,
-            cfg.preview_image,
-        )
-        if not exported:
+        temp_preview = model_output_dir / f"{stl_path.stem}{ext}.tmp.{uuid.uuid4().hex}"
+        scan_full = effective_preview_scan_bytes(cfg, cfg.gcode_scan_bytes)
+
+        try:
+            # 1) Native Orca / Prusa-style blocks in G-code (before Pillow fallback could inject fakes).
             exported = export_preview_image_from_gcode(
                 gcode,
-                preview_path,
+                temp_preview,
                 cfg.preview_image,
                 cfg.gcode_scan_bytes,
+                cfg_slice=cfg,
+                emit_saved_preview_log=False,
             )
-        if not exported:
-            exported = export_preview_image_from_stl_pyrender(
-                stl_path,
-                preview_path,
-                cfg.preview_image,
+            if exported:
+                log.info("Success: Extracted native OrcaSlicer thumbnail from G-code.")
+            if not exported:
+                exported = export_preview_image_via_3mf(
+                    cfg.orcaslicer_binary,
+                    load_settings_path_string(cfg.load_settings_paths),
+                    model_output_dir,
+                    stl_path,
+                    temp_preview,
+                    cfg.preview_image,
+                )
+            if not exported:
+                log.warning(
+                    "Warning: Native thumbnail missing in G-code. Falling back to pyrender.",
+                )
+                # Marketing-grade pyrender: PBR matte plastic, multi-directional soft lighting, 2048
+                # supersample path, bbox-centered 10% padding, Pillow sharpen — see thumbnails.py.
+                exported = export_preview_image_from_stl_pyrender(
+                    stl_path,
+                    temp_preview,
+                    cfg.preview_image,
+                )
+            if not exported:
+                export_preview_image_from_stl_matplotlib(
+                    stl_path,
+                    temp_preview,
+                    cfg.preview_image,
+                )
+
+            maybe_apply_thumbnail_fallback(
+                gcode,
+                cfg.thumbnail_fallback,
+                cfg.gcode_scan_bytes,
             )
-        if not exported:
-            export_preview_image_from_stl_matplotlib(
-                stl_path,
-                preview_path,
-                cfg.preview_image,
-            )
-        write_job_metadata(stl_path, gcode, model_output_dir / "metadata.json")
+
+            if temp_preview.is_file():
+                os.replace(str(temp_preview), str(preview_path))
+
+            if preview_path.is_file() and not gcode_has_thumbnail(gcode, scan_full):
+                try:
+                    from PIL import Image
+
+                    inject_prusa_thumbnails_from_preview_pil(
+                        gcode,
+                        Image.open(preview_path).convert("RGB"),
+                    )
+                except Exception as exc:
+                    log.warning("Could not embed mesh preview thumbnails into G-code: %s", exc)
+        finally:
+            if temp_preview.is_file():
+                try:
+                    temp_preview.unlink()
+                except OSError as exc:
+                    log.debug("Could not remove temp preview %s: %s", temp_preview.name, exc)
 
     log.info("Finished: %s", stl_path.name)
     return SliceOutcome(success=True)

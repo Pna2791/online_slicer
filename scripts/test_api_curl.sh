@@ -4,6 +4,8 @@
 # Prerequisites: service reachable (e.g. `docker compose up` with host port 8888).
 #
 # Usage:
+#   ./scripts/test_api_curl.sh                    # default: files/inputs/HGX-Lite-2.stl
+#   DEFAULT_STL=/other/path.stl ./scripts/test_api_curl.sh   # override default
 #   ./scripts/test_api_curl.sh /path/to/model.stl
 #   BASE_URL=http://127.0.0.1:8888 ./scripts/test_api_curl.sh ./my.stl
 #
@@ -15,18 +17,34 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+
 BASE_URL="${BASE_URL:-http://127.0.0.1:8888}"
 POLL_SECS="${POLL_SECS:-5}"
 MAX_WAIT_SECS="${MAX_WAIT_SECS:-600}"
+DEFAULT_STL="${DEFAULT_STL:-$ROOT/files/inputs/HGX-Lite-2.stl}"
 
-if [ "$#" -lt 1 ] || [ ! -f "$1" ]; then
-  echo "Usage: $0 /path/to/model.stl" >&2
+STL=""
+if [ "$#" -ge 1 ]; then
+  if [ ! -f "$1" ]; then
+    echo "Not a file: $1" >&2
+    exit 2
+  fi
+  STL="$1"
+else
+  STL="$DEFAULT_STL"
+fi
+
+if [ -z "$STL" ] || [ ! -f "$STL" ]; then
+  echo "Usage: $0 [/path/to/model.stl]" >&2
+  echo "  With no argument, uses files/inputs/HGX-Lite-2.stl (or DEFAULT_STL)." >&2
   echo "Example: $0 \"\$HOME/models/cube.stl\"" >&2
-  echo "Env: BASE_URL (default $BASE_URL), POLL_SECS, MAX_WAIT_SECS" >&2
+  echo "Env: BASE_URL (default $BASE_URL), DEFAULT_STL, POLL_SECS, MAX_WAIT_SECS" >&2
   exit 2
 fi
 
-STL="$1"
+if [ "$#" -lt 1 ]; then
+  echo "Using STL (default): $STL" >&2
+fi
 
 echo "==> Health: GET $BASE_URL/docs (expect 200)"
 curl -fsS -o /dev/null -w "HTTP %{http_code}\n" "$BASE_URL/docs" || {
@@ -81,9 +99,17 @@ echo "==> GET $BASE_URL/v1/preview/$JOB_ID -> $PREVIEW_OUT"
 curl -fsS "$BASE_URL/v1/preview/$JOB_ID" -o "$PREVIEW_OUT" -w "HTTP %{http_code}\n"
 echo "Saved preview: $PREVIEW_OUT"
 
+echo "==> GET $BASE_URL/api/slicer/preview/$JOB_ID (UI alias, expect same 200)"
+curl -fsS "$BASE_URL/api/slicer/preview/$JOB_ID" -o /dev/null -w "HTTP %{http_code}\n"
+
 ZIP_OUT="${TMPDIR:-/tmp}/slicer-job-${JOB_ID}.zip"
 echo "==> GET $BASE_URL/v1/download/$JOB_ID -> $ZIP_OUT"
 curl -fsS "$BASE_URL/v1/download/$JOB_ID" -o "$ZIP_OUT" -w "HTTP %{http_code}\n"
 echo "Saved zip: $ZIP_OUT"
 
+echo "==> GET $BASE_URL/api/slicer/download/$JOB_ID (UI alias, expect 200)"
+curl -fsS "$BASE_URL/api/slicer/download/$JOB_ID" -o /dev/null -w "HTTP %{http_code}\n"
+
 echo "Done."
+
+docker logs online_slicer-slicer-service-1

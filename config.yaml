@@ -43,4 +43,8 @@ output_management:
   use_subfolders: true
   clear_existing: true
 
+force_software_gl: true
+gcode_thumbnails: "32x32/PNG, 300x300/PNG"
+gcode_preview_scan_bytes: 0
+
 gcode_scan_bytes: 1048576

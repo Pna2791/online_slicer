@@ -40,3 +40,8 @@ output_management:
   clear_existing: true
 
 gcode_scan_bytes: 1048576
+# Mesa llvmpipe + explicit thumbnails in merged machine preset (see runner.prepare_load_settings_paths).
+force_software_gl: true
+gcode_thumbnails: "32x32/PNG, 300x300/PNG"
+# 0 = auto (max(gcode_scan_bytes, 16 MiB)); set e.g. 33554432 to scan first 32 MiB for embedded PNG blocks.
+gcode_preview_scan_bytes: 0

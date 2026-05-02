@@ -86,6 +86,16 @@ class BatchSliceConfig:
     preview_image: PreviewImageConfig = field(default_factory=PreviewImageConfig)
     output_management: OutputManagementConfig = field(default_factory=OutputManagementConfig)
     gcode_scan_bytes: int = 256_000
+    #: When True, slice subprocess gets Mesa llvmpipe / X11-friendly env (Docker headless).
+    force_software_gl: bool = True
+    #: Written into machine JSON presets so Orca embeds Prusa-style thumbnails in G-code when GL works.
+    #: Orca 2.2.x rejects very large sizes (e.g. 1024²); preview_image still targets API output (e.g. 1024²).
+    gcode_thumbnails: str = "32x32/PNG, 300x300/PNG"
+    #: Max bytes of G-code read when hunting embedded thumbnails for preview (0 = use heuristic cap).
+    gcode_preview_scan_bytes: int = 0
+    #: Extra CLI tokens appended before the STL path (e.g. build-specific flags). Orca 2.2 ``--help``
+    #: does not list ``--export-gcode``; only add flags your binary accepts.
+    slice_extra_cli_args: tuple[str, ...] = field(default_factory=tuple)
 
     def validate(self, for_slice: bool = True) -> None:
         if not self.orcaslicer_binary.is_file():
@@ -175,7 +185,21 @@ class BatchSliceConfig:
             preview_image=preview,
             output_management=output_management,
             gcode_scan_bytes=int(data.get("gcode_scan_bytes", 256_000)),
+            force_software_gl=bool(data.get("force_software_gl", True)),
+            gcode_thumbnails=str(data.get("gcode_thumbnails", "32x32/PNG, 300x300/PNG")).strip(),
+            gcode_preview_scan_bytes=int(data.get("gcode_preview_scan_bytes", 0)),
+            slice_extra_cli_args=_tuple_str_args(data.get("slice_extra_cli_args")),
         )
+
+
+def _tuple_str_args(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        return tuple(raw.split())
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(x) for x in raw if str(x).strip())
+    raise ConfigError("slice_extra_cli_args must be a list of strings or a whitespace-separated string")
 
 
 def _normalize_load_settings(

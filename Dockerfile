@@ -8,6 +8,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     XDG_SESSION_TYPE=x11 \
     XDG_RUNTIME_DIR=/tmp/xdg-runtime \
     LIBGL_ALWAYS_SOFTWARE=1 \
+    GALLIUM_DRIVER=llvmpipe \
+    QT_QPA_PLATFORM=xcb \
     MPLBACKEND=Agg
 
 ARG ORCASLICER_APPIMAGE_URL=https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.2.0/OrcaSlicer_Linux_V2.2.0.AppImage
@@ -21,6 +23,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     xvfb \
     libgl1 \
     libgl1-mesa-dri \
+    libgl1-mesa-glx \
+    libglapi-mesa \
+    libgles2-mesa \
+    libosmesa6 \
+    libnvidia-egl-wayland1 \
     libglew2.2 \
     libglu1-mesa \
     libglib2.0-0 \
